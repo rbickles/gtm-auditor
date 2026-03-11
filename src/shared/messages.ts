@@ -50,6 +50,21 @@ export type ServiceWorkerMessage =
   | SessionClearedMessage
   | PageNavMessage;
 
+export interface SgtmDetectedMessage {
+  type: 'SGTM_DETECTED';
+  containerUrl: string;
+  timestamp: number;
+  url: string;
+}
+
+export interface PixelDetectedMessage {
+  type: 'PIXEL_DETECTED';
+  pixelName: string;
+  pixelSrc: string;
+  timestamp: number;
+  url: string;
+}
+
 // ─── Chrome runtime message union ────────────────────────────────────────────
 
-export type ChromeRuntimeMessage = DataLayerPushMessage;
+export type ChromeRuntimeMessage = DataLayerPushMessage | SgtmDetectedMessage | PixelDetectedMessage;

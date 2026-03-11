@@ -102,4 +102,5 @@ export interface AuditSummary {
   eventsDetected: string[];
   eventsMissing: string[];
   detectedTags: Array<{ type: string; ids: string[]; hasDuplicate: boolean }>;
+  sGtmUrls: string[];
 }

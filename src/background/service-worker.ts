@@ -27,12 +27,27 @@ function resolveConfigTarget(tagId: string): string {
 }
 
 // ─── In-memory state ──────────────────────────────────────────────────────────
-// These Maps live only for the lifetime of the service worker.
-// When Chrome kills the SW (after ~30s idle), state is lost — this is the
-// intentional "session only" behavior.
 
 const sessions = new Map<number, TabSession>();
 const sidePanelPorts = new Map<number, chrome.runtime.Port>();
+
+// ─── Session persistence (survives SW restarts within a browser session) ──────
+
+function storageKey(tabId: number) { return `session_events_${tabId}`; }
+
+function persistEvents(tabId: number, events: ValidatedEvent[]) {
+  chrome.storage.session.set({ [storageKey(tabId)]: events }).catch(() => {});
+}
+
+async function restoreEvents(tabId: number): Promise<ValidatedEvent[] | null> {
+  try {
+    const result = await chrome.storage.session.get(storageKey(tabId));
+    const stored = result[storageKey(tabId)];
+    return Array.isArray(stored) && stored.length > 0 ? stored : null;
+  } catch {
+    return null;
+  }
+}
 
 // ─── Session management ───────────────────────────────────────────────────────
 
@@ -53,12 +68,73 @@ function getOrCreateSession(tabId: number, url: string): TabSession {
 
 function clearSession(tabId: number) {
   sessions.delete(tabId);
+  chrome.storage.session.remove(storageKey(tabId)).catch(() => {});
 }
 
 // ─── Incoming dataLayer pushes from content scripts ──────────────────────────
 
 chrome.runtime.onMessage.addListener(
   (message: ChromeRuntimeMessage, sender, _sendResponse) => {
+    // Handle server-side GTM container detection
+    if (message.type === 'SGTM_DETECTED') {
+      const tabId = sender.tab?.id;
+      if (tabId === undefined) return false;
+      const session = getOrCreateSession(tabId, message.url);
+      const alreadySeen = session.events.some(
+        (e) => e.eventName === '__sgtm_container__' &&
+          e.rawPayload.__sgtm_container_url__ === message.containerUrl
+      );
+      if (!alreadySeen) {
+        const metaEvent: ValidatedEvent = {
+          id: uuidv4(),
+          tabId,
+          timestamp: message.timestamp,
+          url: message.url,
+          rawPayload: { __sgtm_container_url__: message.containerUrl },
+          eventName: '__sgtm_container__',
+          dlFormat: 'unknown',
+          pushCategory: 'data',
+          isNullPush: false,
+          issues: [],
+          status: 'unknown',
+        };
+        session.events.push(metaEvent);
+        persistEvents(tabId, session.events);
+      }
+      return false;
+    }
+
+    // Handle third-party marketing pixel detection
+    if (message.type === 'PIXEL_DETECTED') {
+      const tabId = sender.tab?.id;
+      if (tabId === undefined) return false;
+      const session = getOrCreateSession(tabId, message.url);
+      const existing = session.events.find(
+        (e) => e.eventName === '__pixel__' &&
+          e.rawPayload.__pixel_name__ === message.pixelName
+      );
+      if (existing) {
+        // Overwrite with a more specific value (real ID beats hostname fallback)
+        existing.rawPayload.__pixel_src__ = message.pixelSrc;
+      } else {
+        session.events.push({
+          id: uuidv4(),
+          tabId,
+          timestamp: message.timestamp,
+          url: message.url,
+          rawPayload: { __pixel_name__: message.pixelName, __pixel_src__: message.pixelSrc },
+          eventName: '__pixel__',
+          dlFormat: 'unknown',
+          pushCategory: 'data',
+          isNullPush: false,
+          issues: [],
+          status: 'unknown',
+        });
+      }
+      persistEvents(tabId, session.events);
+      return false;
+    }
+
     if (message.type !== 'DATALAYER_PUSH') return false;
 
     const tabId = sender.tab?.id;
@@ -177,6 +253,9 @@ chrome.runtime.onMessage.addListener(
     updateItemRegistry(session, rawEvent);
     session.nullPushPending = rawEvent.isNullPush;
 
+    // Persist so events survive SW restarts
+    persistEvents(tabId, session.events);
+
     // Push to connected side panel for this tab
     const port = sidePanelPorts.get(tabId);
     if (port) {
@@ -201,13 +280,29 @@ chrome.runtime.onMessage.addListener(
 chrome.runtime.onConnect.addListener((port) => {
   if (port.name !== 'sidepanel') return;
 
-  port.onMessage.addListener((msg: SidePanelMessage) => {
+  port.onMessage.addListener(async (msg: SidePanelMessage) => {
     if (msg.type === 'SIDEPANEL_INIT') {
       const { tabId } = msg;
       sidePanelPorts.set(tabId, port);
 
-      // Hydrate side panel with any events captured while it was closed
-      const session = sessions.get(tabId);
+      // Use in-memory session, or restore from storage if SW was restarted
+      let session = sessions.get(tabId);
+      if (!session) {
+        const stored = await restoreEvents(tabId);
+        if (stored) {
+          session = {
+            tabId,
+            startUrl: stored[0].url,
+            events: stored,
+            itemRegistry: new Map(),
+            nullPushPending: false,
+            seenEventNames: new Set(stored.map((e) => e.eventName).filter(Boolean) as string[]),
+            configTags: new Map(),
+          };
+          sessions.set(tabId, session);
+        }
+      }
+
       if (session && session.events.length > 0) {
         try {
           const hydrate: ServiceWorkerMessage = {

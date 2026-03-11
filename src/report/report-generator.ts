@@ -52,6 +52,45 @@ export function generateReport(
     hasDuplicate: ids.size > 1,
   }));
 
+  // Detect server-side GTM:
+  // 1. From content-script script-tag scan (stored as metadata events)
+  const sGtmContainerUrls = events
+    .filter((e) => e.eventName === '__sgtm_container__')
+    .map((e) => String(e.rawPayload.__sgtm_container_url__ ?? ''))
+    .filter(Boolean);
+  // 2. From transport_url / server_container_url in config event payloads
+  const googleDomains = ['google-analytics.com', 'googletagmanager.com', 'doubleclick.net', 'google.com'];
+  const isGoogleDomain = (url: string) => {
+    try { return googleDomains.some((d) => new URL(url).hostname.endsWith(d)); } catch { return false; }
+  };
+  const transportUrls: string[] = [];
+  for (const event of events) {
+    if (event.pushCategory === 'config' && event.rawPayload['2'] && typeof event.rawPayload['2'] === 'object') {
+      const params = event.rawPayload['2'] as Record<string, unknown>;
+      for (const key of ['transport_url', 'server_container_url']) {
+        const val = params[key];
+        if (typeof val === 'string' && !isGoogleDomain(val)) {
+          transportUrls.push(val);
+        }
+      }
+    }
+  }
+  const sGtmUrls = [...new Set([...sGtmContainerUrls, ...transportUrls])];
+
+  // Detect third-party marketing pixels from script-scan metadata events
+  const pixelMap = new Map<string, string>();
+  for (const event of events) {
+    if (event.eventName === '__pixel__' && typeof event.rawPayload.__pixel_name__ === 'string') {
+      pixelMap.set(
+        event.rawPayload.__pixel_name__ as string,
+        event.rawPayload.__pixel_src__ as string
+      );
+    }
+  }
+  for (const [name, src] of pixelMap.entries()) {
+    detectedTags.push({ type: name, ids: [src], hasDuplicate: false });
+  }
+
   const summary: AuditSummary = {
     domain,
     auditDate: new Date().toLocaleString(),
@@ -68,6 +107,7 @@ export function generateReport(
     eventsDetected,
     eventsMissing,
     detectedTags,
+    sGtmUrls,
   };
 
   // Deduplicated event log: one per (eventName+status) for events, one per unique tag ID for config, one for consent

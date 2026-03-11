@@ -62,28 +62,23 @@ export function buildReportHtml(
   events: ValidatedEvent[],
   logEvents: ValidatedEvent[]
 ): string {
-  // issues/recommendations use the deduplicated logEvents list
-  const issueRows = logEvents
-    .filter((e) => e.issues.length > 0)
-    .flatMap((e) =>
-      e.issues.map(
-        (issue) => `
-        <tr>
-          <td>${esc(e.eventName ?? e.configTarget ?? 'N/A')}</td>
-          <td>${severityBadge(issue.severity)}</td>
-          <td>${esc(issue.message)}</td>
-          <td style="color:#a78bfa;font-size:11px">${esc(issue.field ?? '')}</td>
-          <td style="color:#93c5fd">${esc(issue.recommendation)}</td>
-        </tr>`
-      )
-    )
-    .join('');
+  // Recalculate pass rate from the deduplicated event log (matches what the event log shows)
+  const auditableLog = logEvents.filter((e) => e.eventName && !e.isNullPush && e.pushCategory !== 'config' && e.pushCategory !== 'consent');
+  const logPassCount = auditableLog.filter((e) => e.status === 'pass').length;
+  const passRate = auditableLog.length > 0 ? Math.round((logPassCount / auditableLog.length) * 100) : 0;
 
   // event log and payloads use the deduplicated logEvents list
+  const rowBg: Record<string, string> = {
+    pass: 'rgba(34,197,94,0.12)',
+    warn: 'rgba(245,158,11,0.15)',
+    fail: 'rgba(239,68,68,0.15)',
+    unknown: 'transparent',
+  };
+
   const eventRows = logEvents
     .map(
       (e, idx) => `
-      <tr>
+      <tr style="background:${rowBg[e.status] ?? 'transparent'}">
         <td style="color:#6b7280">${idx + 1}</td>
         <td style="color:#6b7280;font-size:11px">${formatTime(e.timestamp)}</td>
         <td style="color:${e.pushCategory === 'config' ? '#2dd4bf' : e.pushCategory === 'consent' ? '#34d399' : e.eventName ? '#c4b5fd' : '#6b7280'};font-weight:600">
@@ -97,7 +92,12 @@ export function buildReportHtml(
     )
     .join('');
 
-  const payloadDetails = logEvents
+  const payloadDetails = [...logEvents]
+    .sort((a, b) => {
+      const labelA = a.pushCategory === 'config' ? (a.configTarget ?? '') : a.pushCategory === 'consent' ? 'User Consent' : (a.eventName ?? '');
+      const labelB = b.pushCategory === 'config' ? (b.configTarget ?? '') : b.pushCategory === 'consent' ? 'User Consent' : (b.eventName ?? '');
+      return labelA.localeCompare(labelB);
+    })
     .map(
       (e) => `
       <details style="margin-bottom:8px">
@@ -221,15 +221,22 @@ export function buildReportHtml(
     <strong>${esc(summary.domain)}</strong> &nbsp;·&nbsp; ${esc(summary.auditDate)}
   </div>
 
+  <div style="margin-bottom:20px;padding:12px 16px;background:${summary.sGtmUrls.length > 0 ? 'rgba(99,102,241,0.12)' : 'rgba(30,41,59,0.6)'};border:1px solid ${summary.sGtmUrls.length > 0 ? 'rgba(99,102,241,0.35)' : '#334155'};border-radius:8px;display:flex;align-items:flex-start;gap:10px">
+    <span style="font-size:15px;flex-shrink:0">${summary.sGtmUrls.length > 0 ? '&#x2705;' : '&#x274C;'}</span>
+    <div>
+      <div style="font-size:13px;font-weight:700;color:${summary.sGtmUrls.length > 0 ? '#a5b4fc' : '#94a3b8'};margin-bottom:4px">Server-Side GTM: ${summary.sGtmUrls.length > 0 ? 'Detected' : 'Not Detected'}</div>
+      <div style="font-size:12px;color:${summary.sGtmUrls.length > 0 ? '#c7d2fe' : '#64748b'};line-height:1.5">${summary.sGtmUrls.length > 0
+        ? 'Server-side tagging is active. Data collection is proxied through a custom server endpoint, which can improve data quality, bypass ad blockers, and enable server-side enrichment.'
+        : 'Data collection appears to be going directly to vendor servers. Consider server-side tagging to improve data quality and reduce client-side load.'}</div>
+      ${summary.sGtmUrls.length > 0 ? `<div style="margin-top:8px;display:flex;flex-wrap:wrap;gap:6px">${summary.sGtmUrls.map((url) => `<code style="font-size:11px;background:rgba(99,102,241,0.2);color:#c7d2fe;padding:2px 8px;border-radius:4px">${esc(url)}</code>`).join('')}</div>` : ''}
+    </div>
+  </div>
+
   <h2>Summary</h2>
   <div class="summary-grid">
     <div class="stat-card">
-      <div class="stat-label">Total Events</div>
-      <div class="stat-value" style="color:#e2e8f0">${summary.totalEvents}</div>
-    </div>
-    <div class="stat-card">
       <div class="stat-label">Pass Rate</div>
-      <div class="stat-value" style="color:${summary.passRate >= 80 ? '#22c55e' : summary.passRate >= 50 ? '#f59e0b' : '#ef4444'}">${summary.passRate}%</div>
+      <div class="stat-value" style="color:${passRate >= 80 ? '#22c55e' : passRate >= 50 ? '#f59e0b' : '#ef4444'}">${passRate}%</div>
     </div>
     <div class="stat-card">
       <div class="stat-label">Errors</div>
@@ -239,15 +246,15 @@ export function buildReportHtml(
       <div class="stat-label">Warnings</div>
       <div class="stat-value" style="color:#f59e0b">${summary.warningCount}</div>
     </div>
-    <div class="stat-card">
+    <div class="stat-card" style="background:rgba(34,197,94,0.15);border:1px solid rgba(34,197,94,0.3)">
       <div class="stat-label">Pass</div>
       <div class="stat-value" style="color:#22c55e">${summary.passCount}</div>
     </div>
-    <div class="stat-card">
+    <div class="stat-card" style="background:rgba(245,158,11,0.15);border:1px solid rgba(245,158,11,0.3)">
       <div class="stat-label">Warn</div>
       <div class="stat-value" style="color:#f59e0b">${summary.warnCount}</div>
     </div>
-    <div class="stat-card">
+    <div class="stat-card" style="background:rgba(239,68,68,0.15);border:1px solid rgba(239,68,68,0.3)">
       <div class="stat-label">Fail</div>
       <div class="stat-value" style="color:#ef4444">${summary.failCount}</div>
     </div>
@@ -283,13 +290,13 @@ export function buildReportHtml(
   <h3>Events Detected</h3>
   <div class="tag-list">
     ${summary.eventsDetected.length > 0
-      ? summary.eventsDetected.map((n) => `<span class="tag tag-detected">${esc(n)}</span>`).join('')
+      ? [...summary.eventsDetected].sort().map((n) => `<span class="tag tag-detected">${esc(n)}</span>`).join('')
       : '<span style="color:#64748b;font-size:12px">None detected</span>'}
   </div>
 
   <h3>Events Not Detected (in this session)</h3>
   <div class="tag-list">
-    ${summary.eventsMissing.map((n) => `<span class="tag tag-missing">${esc(n)}</span>`).join('')}
+    ${[...summary.eventsMissing].sort().map((n) => `<span class="tag tag-missing">${esc(n)}</span>`).join('')}
   </div>
 
   <h2>Issues &amp; Recommendations</h2>
@@ -310,22 +317,6 @@ export function buildReportHtml(
     </thead>
     <tbody>${eventRows}</tbody>
   </table>
-
-  <h2>All Issues</h2>
-  ${issueRows
-    ? `<table>
-        <thead>
-          <tr>
-            <th>Event</th>
-            <th>Severity</th>
-            <th>Issue</th>
-            <th>Field</th>
-            <th>Recommendation</th>
-          </tr>
-        </thead>
-        <tbody>${issueRows}</tbody>
-      </table>`
-    : '<p style="color:#64748b;font-size:12px">No issues found.</p>'}
 
   <h2>Raw Payloads</h2>
   ${payloadDetails}

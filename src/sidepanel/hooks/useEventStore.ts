@@ -34,8 +34,15 @@ function reducer(state: EventStoreState, action: Action): EventStoreState {
       return { ...state, tabId: action.tabId };
     case 'SET_CONNECTED':
       return { ...state, isConnected: action.connected };
-    case 'HYDRATE':
-      return { ...state, events: action.events };
+    case 'HYDRATE': {
+      // Merge incoming events with existing ones (dedup by id, sort by timestamp).
+      // This prevents SW restarts from wiping events the panel already has.
+      const existingIds = new Set(state.events.map((e) => e.id));
+      const incoming = action.events.filter((e) => !existingIds.has(e.id));
+      if (incoming.length === 0) return state;
+      const merged = [...state.events, ...incoming].sort((a, b) => a.timestamp - b.timestamp);
+      return { ...state, events: merged };
+    }
     case 'ADD_EVENT': {
       const url = action.event.url || state.currentUrl;
       return {
